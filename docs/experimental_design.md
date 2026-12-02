@@ -2,11 +2,24 @@
 
 ## Objective
 
-The final experiments evaluate whether semantic or self-verification signals improve selective QA ranking over a calibrated-confidence baseline under a fixed held-out protocol.
+The final experiments evaluate whether question-aware semantic or
+answer-support verification signals improve selective QA ranking over a strong
+confidence baseline under a controlled held-out protocol.
+
+The study evaluates post-hoc ranking signals over a fixed set of forced-answer
+QA candidates.
+
+## Primary Research Question
+
+> Does adding semantic or answer-support verification improve selective QA
+> ranking over confidence alone?
+
+The experimental design is intended to isolate differences in ranking quality
+rather than differences in answer generation.
 
 ## Compared Methods
 
-Five ranking methods are evaluated:
+Five primary ranking methods are evaluated:
 
 1. **Confidence only**
 2. **Question-aware semantic V2**
@@ -14,155 +27,315 @@ Five ranking methods are evaluated:
 4. **Self-verifier only**
 5. **Confidence + self-verifier**
 
-The two combined methods use a fixed equal-weight geometric mean:
+The two combined methods use the predefined equal-weight geometric mean:
 
 ```text
-combined_score = sqrt(score_a * score_b)
+combined_score =
+    sqrt(score_a * score_b)
 ```
 
-The combination rule is fixed in advance and is not tuned on held-out test labels.
+The primary fusion rule is not selected using held-out test labels.
 
 ## Controlled Variables
 
-All primary methods use the same:
+All five primary methods use the same:
 
-- SQuAD v2 calibration/test split
-- extractive QA backbone
-- underlying QA predictions
-- held-out evaluation examples
-- correctness labels
-- deterministic sample ordering
-- tie-breaking rule
+- SQuAD v2 dataset partition;
+- pretrained extractive QA backbone;
+- underlying forced-answer QA predictions;
+- correctness definition;
+- held-out examples;
+- deterministic evaluation ordering;
+- score-tie breaking rule;
+- evaluation metrics.
 
-The compared methods differ only in the ranking score assigned to each prediction.
+The methods differ in the ranking score assigned to each candidate.
+
+This makes the comparison a ranking experiment rather than a comparison of
+different answer-generation systems.
 
 ## Dataset Partitioning
 
-The original SQuAD v2 validation split is divided into separate calibration and held-out test partitions using a deterministic 50/50 stratified split with seed `17`.
+The original SQuAD v2 validation data is divided into separate calibration and
+held-out test partitions.
 
-The calibration partition is used for temperature scaling, calibration diagnostics, and auxiliary fusion-weight tuning.
-
-The held-out test partition is reserved for final evaluation.
-
-## Calibration Control
-
-Temperature scaling is fitted on calibration data only.
-
-A separate auxiliary weighted-geometric fusion search is also performed on calibration data only:
+The split is:
 
 ```text
-score = confidence^alpha * verifier_score^(1 - alpha)
-alpha = 0.00, 0.01, ..., 1.00
+50/50 stratified
+seed = 17
 ```
 
-Calibration AURC is the selection objective. For both verifier combinations, the selected endpoint is `alpha = 1.00`, corresponding to confidence only.
+Stratification preserves answerability proportions.
 
-The fitted temperature and calibration-selected fusion parameters are frozen before held-out evaluation. The primary reported fusion comparisons retain the predefined equal-weight geometric mean.
+## Calibration Partition
 
-Held-out test labels are not used for:
+The calibration partition is used for procedures requiring parameter selection
+before final held-out evaluation.
 
-- temperature fitting
-- score-combination weight selection
-- verifier-rule revision
-- prompt revision
-- ranking-rule tuning
+These include:
+
+- temperature-scaling fitting;
+- calibration diagnostics;
+- auxiliary fusion-weight tuning.
+
+The calibration partition is not part of the final N=3,000 held-out test
+evaluation.
+
+## Held-Out Test Partition
+
+The held-out test partition is reserved for final evaluation after parameters
+and experimental rules are fixed.
+
+Test labels are not used to:
+
+- fit temperature scaling;
+- select fusion weights;
+- modify verifier prompts;
+- revise structural claim-validation rules;
+- select primary fusion formulas;
+- choose bootstrap parameters;
+- change deterministic sample ordering.
 
 ## Canonical Forced-Answer Correctness
 
-The five primary methods rank the same forced-answer QA candidates.
-
-Correctness is implemented by:
+Correctness for the five primary methods is implemented by:
 
 ```text
 src.calibration.calibration_metrics.is_prediction_correct
 ```
 
-For answerable examples, normalized prediction text must exactly match at least one normalized reference answer. For unanswerable examples in this forced-answer experiment, the candidate is incorrect.
+For answerable examples, the normalized prediction must exactly match at least
+one normalized reference answer.
 
-The final N=3,000 candidate set contains 1,267 correct and 1,733 incorrect predictions, for full-coverage accuracy `0.422333`.
+For unanswerable examples in the forced-answer experiment, the candidate is
+incorrect.
 
-A separate native no-answer baseline uses different routing semantics and is not used to redefine primary candidate correctness.
-
-## Verification Signals
-
-### Question-Aware Semantic V2
-
-Question-answer pairs are converted into declarative claims and evaluated against the supplied context.
-
-Invalid claims receive semantic score `0`.
-
-### Self-Verifier
-
-The self-verification path produces a raw score on `[-1, 1]`, which is mapped to `[0, 1]` as:
+The final N=3,000 candidate set contains:
 
 ```text
-normalized_self = (raw_self + 1) / 2
+correct   = 1267
+incorrect = 1733
+accuracy  = 0.422333
 ```
 
-The semantic and self-verification paths are treated as separate verification signals, not statistically independent models, because both use the same NLI backbone.
+All five ranking methods therefore share the same full-coverage accuracy.
+
+## Confidence Signal
+
+Confidence is derived from the QA model's answer-vs-null logit margin.
+
+Temperature scaling is fitted on calibration data only and then frozen.
+
+Because the transformation is monotonic for positive temperature values,
+temperature scaling improves the probability scale without changing the
+confidence-only ranking order.
+
+## Question-Aware Semantic Verification
+
+The question-aware path converts each question-answer pair into a declarative
+claim.
+
+Claim generation uses:
+
+```text
+domenicrosati/QA2D-t5-base
+```
+
+NLI verification uses:
+
+```text
+FacebookAI/roberta-large-mnli
+```
+
+Structurally invalid claims receive semantic score:
+
+```text
+0.0
+```
+
+and are not passed to NLI inference.
+
+## Answer-Support / Self-Verifier
+
+The second verifier evaluates support for the predicted answer using the same
+MNLI backbone.
+
+The raw score lies in:
+
+```text
+[-1, 1]
+```
+
+and is mapped into `[0, 1]`:
+
+```text
+normalized_self =
+    (raw_self + 1) / 2
+```
+
+The two verifier paths are separate signals but not statistically independent
+models because they share the same NLI backbone.
+
+## Auxiliary Fusion-Weight Experiment
+
+A separate calibration-only experiment evaluates:
+
+```text
+score =
+    confidence^alpha
+    * verifier_score^(1 - alpha)
+```
+
+over:
+
+```text
+alpha = 0.00, 0.01, ..., 1.00
+```
+
+Calibration AURC is the selection objective.
+
+The deterministic tie rule favors the larger confidence weight when objective
+values are equal.
+
+For both verifier combinations, calibration-only tuning selects:
+
+```text
+alpha = 1.00
+```
+
+corresponding to confidence only.
+
+This auxiliary experiment does not replace the predefined equal-weight primary
+comparisons.
 
 ## Final Sample-Size Design
 
-The final held-out evaluation uses 3,000 examples.
+The held-out evaluation uses a single deterministic seed-17 ordering.
 
-A deterministic order with seed `17` defines nested subsets:
+Nested subsets are defined as:
 
 ```text
-200 ⊂ 500 ⊂ 1000 ⊂ 2000 ⊂ 3000
+200 < 500 < 1000 < 2000 < 3000
 ```
 
-Using nested subsets ensures that larger evaluations contain all examples from smaller evaluations.
+Each larger subset contains every example from the smaller subsets.
+
+The subsets are not independently resampled.
 
 ## Deterministic Ranking
 
-Predictions are ranked by score in descending order.
+Candidates are ranked by score in descending order.
 
-Score ties are broken by the smaller original deterministic index.
+Score ties are resolved by the original deterministic evaluation index:
 
-This makes AURC reproducible even when methods produce identical scores.
+```text
+higher score first
+then smaller original index
+```
+
+This rule prevents arbitrary ordering inside tied score groups.
 
 ## Evaluation Metrics
 
-The primary metric is **AURC**, where lower values indicate better selective ranking.
+The primary metric is:
 
-The evaluation also reports:
+```text
+Area Under the Risk-Coverage Curve (AURC)
+```
 
-- normalized AURC
-- risk-coverage curves
-- matched-coverage selective risk
-- matched-coverage selective accuracy
+Lower AURC indicates better selective ranking.
+
+Complementary metrics include:
+
+- normalized AURC;
+- risk-coverage curves;
+- matched-coverage selective accuracy;
+- matched-coverage selective risk.
 
 ## Statistical Uncertainty
 
-The final 3,000-example comparison uses paired bootstrap analysis with:
-
-- 5,000 resamples
-- bootstrap seed `17`
-- evaluation-order seed `17`
-- 95% percentile confidence intervals
-
-For each non-baseline method:
+The final N=3,000 comparison uses paired bootstrap analysis with:
 
 ```text
-Delta AURC = method AURC - confidence-only AURC
+resamples             = 5000
+bootstrap seed        = 17
+evaluation-order seed = 17
+confidence interval   = 95% percentile
 ```
 
-Because lower AURC is better, a positive Delta AURC favors the confidence-only baseline.
+For each alternative:
 
-Bootstrap analysis is performed after final predictions are fixed and is used for uncertainty quantification, not model tuning.
+```text
+Delta AURC =
+    method AURC
+    - confidence-only AURC
+```
+
+Positive Delta AURC therefore favors confidence only.
+
+Bootstrap analysis is performed after predictions and ranking rules are fixed.
+
+It is used for uncertainty estimation rather than tuning.
+
+## Rank Diagnostics
+
+The final analysis also evaluates how verifier-based fusion changes the
+ordering of correct and incorrect candidates.
+
+Tie-aware correct-incorrect pair comparisons are used rather than assigning
+arbitrary integer ranks within tied groups.
+
+The rank diagnostic is descriptive and does not alter final evaluation scores.
+
+## Error Analysis
+
+The final verifier error analysis uses the same canonical correctness function
+as the main ranking evaluation.
+
+It is regenerated with:
+
+```bash
+python -m src.analysis.generate_final_error_analysis
+```
+
+The error analysis is diagnostic only.
+
+Final verifier rules are not modified after examining these held-out errors.
 
 ## Hypothesis and Observed Outcome
 
-The working hypothesis was that adding verification signals could improve the risk-coverage trade-off over confidence alone.
+The working hypothesis was that additional verification signals could improve
+the risk-coverage trade-off over confidence alone.
 
-The observed final result does not support that hypothesis in this experimental setting.
+The observed final results do not support that hypothesis in this experimental
+setting.
 
-Confidence only achieves the lowest AURC at N=500, 1,000, 2,000, and 3,000; at N=200, confidence + self-verifier is slightly better.
+Confidence only has the lowest AURC at:
 
-This negative result is reported as an experimental finding rather than reframed as a successful combined-verification method.
+```text
+N = 500
+N = 1000
+N = 2000
+N = 3000
+```
+
+At N=200, confidence + self-verifier is slightly better.
+
+The N=3,000 confidence-only advantage is also supported by paired bootstrap
+Delta AURC intervals that remain above zero for all four alternatives.
 
 ## Scope
 
-The design supports conclusions only for the evaluated setting: SQuAD v2, the extractive QA backbone, and the verification signals implemented in this repository.
+The design supports conclusions only for the implemented experimental setting:
 
-It does not establish a general result for large language models, other datasets, or high-stakes deployment settings.
+- SQuAD v2;
+- one pretrained extractive QA backbone;
+- one QA2D model;
+- one shared MNLI verifier backbone;
+- the implemented confidence and verifier scores;
+- fixed primary fusion rules;
+- the recorded held-out protocol.
+
+It does not establish a universal result about verification, language-model
+reliability, or high-stakes deployment.
